@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>三只小猪盖房子</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#87ceeb;font-family:system-ui,sans-serif}
+#ui{position:absolute;top:8px;left:8px;z-index:10;background:rgba(255,255,255,0.85);padding:10px;border-radius:10px;min-width:220px}
+button{width:100%;margin:4px 0;padding:8px;border:none;border-radius:6px;background:#4488dd;color:#fff;font-size:14px}
+button.secondary{background:#777}
+button.danger{background:#dd4444}
+#info{margin-top:8px;font-size:13px;color:#333}
+canvas{display:block}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div><b>材料选择</b></div>
+  <button id="straw">🏠 稻草房</button>
+  <button id="wood">🏠 木头房</button>
+  <button id="brick">🏠 砖头房</button>
+  <button id="inspect" class="secondary">🔍 查看屋内摆设</button>
+  <button id="wolf" class="danger">🐺 大灰狼来了！</button>
+  <div id="info">WASD 移动小猪｜点击门、窗开关<br>鼠标拖拽旋转，滚轮缩放</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+    "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import * as CANNON from 'cannon-es';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(12, 10, 12);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+const world = new CANNON.World();
+world.gravity.set(0, -9.82, 0);
+world.broadphase = new CANNON.SAPBroadphase(world);
+
+const light = new THREE.DirectionalLight(0xffffff, 0.9);
+light.position.set(10, 20, 10);
+light.castShadow = true;
+scene.add(light);
+scene.add(new THREE.AmbientLight(0x555566));
+
+// 地面
+const groundGeo = new THREE.PlaneGeometry(60,60);
+const groundMat = new THREE.MeshLambertMaterial({color:0x55aa55});
+const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+groundMesh.rotation.x = -Math.PI/2;
+groundMesh.receiveShadow = true;
+scene.add(groundMesh);
+const groundBody = new CANNON.Body({mass:0, shape: new CANNON.Plane()});
+groundBody.quaternion.setFromAxisAngle(new CANNON.Vec3(1,0,0), -Math.PI/2);
+world.addBody(groundBody);
+
+// 小猪
+const pigMat = new THREE.MeshLambertMaterial({color:0xffaabb});
+const pigSphere = new THREE.SphereGeometry(0.4,16,16);
+const pigMesh = new THREE.Mesh(pigSphere, pigMat);
+pigMesh.castShadow = true;
+scene.add(pigMesh);
+const pigShape = new CANNON.Sphere(0.4);
+const pigMatPhys = new CANNON.Material({friction:0.08});
+const pigBody = new CANNON.Body({mass:1, shape:pigShape, material:pigMatPhys});
+pigBody.position.set(0, 0.5, 5);
+pigBody.allowSleep = false;
+world.addBody(pigBody);
+pigMesh.userData.body = pigBody;
+
+// 大灰狼
+const wolfMat = new THREE.MeshLambertMaterial({color:0x664433});
+const wolfMesh = new THREE.Mesh(new THREE.BoxGeometry(1.2,1,1), wolfMat);
+wolfMesh.castShadow = true;
+scene.add(wolfMesh);
+const wolfBody = new CANNON.Body({mass:0});
+wolfBody.position.set(0, 0.5, 9.5);
+world.addBody(wolfBody);
+wolfMesh.userData.body = wolfBody;
+
+let house = null;
+let walls = [];
+let door = null;
+let doorBody = null;
+let windows = [];
+let furniture = [];
+let roofGroup = null;
+let isInsideView = false;
+let blowing = false;
+let keys = {};
+let materialType = "brick";
+
+window.addEventListener('keydown',e=>keys[e.key.toLowerCase()]=true);
+window.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+
+function createHouse(type){
+  clearHouse();
+  materialType = type;
+  const massMap = {straw:0.3, wood:1.2, brick:5};
+  const colorMap = {straw:0xddbb66, wood:0x885522, brick:0xaa4444};
+  const mass = massMap[type];
+  const wallMat = new THREE.MeshLambertMaterial({color:colorMap[type]});
+  const wallSize = {w:5, h:3, d:0.4};
+  const halfW = wallSize.w/2, halfH = wallSize.h/2, halfD = wallSize.d/2;
+  const positions = [
+    {x:0, y:1.5, z:-2.5, rot:0},
+    {x:-2.5, y:1.5, z:0, rot:Math.PI/2},
+    {x:2.5, y:1.5, z:0, rot:Math.PI/2},
+    {x:0, y:1.5, z:2.5, rot:0}
+  ];
+  for(const p of positions){
+    const m = new THREE.Mesh(new THREE.BoxGeometry(wallSize.w, wallSize.h, wallSize.d), wallMat);
+    m.position.set(p.x, p.y, p.z);
+    m.rotation.y = p.rot;
+    m.castShadow = true;
+    scene.add(m);
+    const s = new CANNON.Box(new CANNON.Vec3(halfW, halfH, halfD));
+    const b = new CANNON.Body({mass, shape:s});
+    b.position.copy(m.position);
+    b.quaternion.copy(m.quaternion);
+    world.addBody(b);
+    m.userData.body = b;
+    walls.push({mesh:m, body:b});
+  }
+  // 门
+  const doorGeo = new THREE.BoxGeometry(1,2.2,0.2);
+  const doorMat = new THREE.MeshLambertMaterial({color:0x663311});
+  door = new THREE.Mesh(doorGeo, doorMat);
+  door.position.set(0, 1.1, 2.5);
+  door.castShadow = true;
+  scene.add(door);
+  const doorShape = new CANNON.Box(new CANNON.Vec3(0.5, 1.1, 0.1));
+  doorBody = new CANNON.Body({mass:0, shape:doorShape});
+  doorBody.position.copy(door.position);
+  world.addBody(doorBody);
+  door.userData.body = doorBody;
+  door.userData.open = false;
+  door.userData.angle = 0;
+  // 窗
+  for(let i of [-1.8, 1.8]){
+    const wGeo = new THREE.BoxGeometry(1,1,0.15);
+    const wMat = new THREE.MeshLambertMaterial({color:0xeeeeff});
+    const w = new THREE.Mesh(wGeo, wMat);
+    w.position.set(i, 1.6, -2.5);
+    w.castShadow = true;
+    scene.add(w);
+    w.userData.open = false;
+    w.userData.angle = 0;
+    windows.push(w);
+  }
+  // 屋顶
+  roofGroup = new THREE.Group();
+  const roofMat = new THREE.MeshLambertMaterial({color:0x333333});
+  const roof1 = new THREE.Mesh(new THREE.BoxGeometry(6, 0.4, 3.2), roofMat);
+  roof1.position.y = 3.2;
+  roofGroup.add(roof1);
+  scene.add(roofGroup);
+  roofGroup.position.set(0,0,0);
+  // 家具
+  addFurniture();
+}
+function addFurniture(){
+  const bed = new THREE.Mesh(new THREE.BoxGeometry(2,0.4,1.2), new THREE.MeshLambertMaterial({color:0xff3333}));
+  bed.position.set(-1.8, 0.2, -1.2);
+  bed.castShadow = true; scene.add(bed); furniture.push(bed);
+  const table = new THREE.Mesh(new THREE.BoxGeometry(1.4,0.6,0.8), new THREE.MeshLambertMaterial({color:0x774422}));
+  table.position.set(1.8, 0.3, -1.2);
+  table.castShadow = true; scene.add(table); furniture.push(table);
+}
+function clearHouse(){
+  for(let w of walls){scene.remove(w.mesh); world.removeBody(w.body);}
+  walls = [];
+  if(door){scene.remove(door); world.removeBody(doorBody); door=null; doorBody=null;}
+  for(let w of windows) scene.remove(w); windows = [];
+  for(let f of furniture) scene.remove(f); furniture = [];
+  if(roofGroup) scene.remove(roofGroup); roofGroup = null;
+  blowing = false;
+  isInsideView = false;
+}
+function blowWind(){
+  if(!door) return;
+  blowing = true;
+  const force = {straw:35, wood:16, brick:4};
+  const f = force[materialType];
+  for(let w of walls){
+    w.body.applyForce(new CANNON.Vec3(0,0,-f), w.body.position);
+  }
+  setTimeout(()=>blowing=false, 2000);
+}
+function updateDoor(){
+  if(!door) return;
+  if(door.userData.open){
+    door.userData.angle = Math.min(door.userData.angle + 0.04, Math.PI * 0.85);
+  }else{
+    door.userData.angle = Math.max(door.userData.angle - 0.04, 0);
+  }
+  door.rotation.y = door.userData.angle;
+}
+function updateWindows(){
+  for(const w of windows){
+    if(w.userData.open){
+      w.userData.angle = Math.min(w.userData.angle + 0.04, Math.PI/2);
+    }else{
+      w.userData.angle = Math.max(w.userData.angle - 0.04, 0);
+    }
+    w.rotation.y = w.userData.angle;
+  }
+}
+function toggleInsideView(){
+  isInsideView = !isInsideView;
+  if(roofGroup) roofGroup.visible = !isInsideView;
+}
+renderer.domElement.addEventListener('click', (e)=>{
+  const raycaster = new THREE.Raycaster();
+  const mouse = new THREE.Vector2(
+    (e.clientX / window.innerWidth) * 2 - 1,
+    -(e.clientY / window.innerHeight) * 2 + 1
+  );
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects([door, ...windows]);
+  if(hits.length>0){
+    const obj = hits[0].object;
+    obj.userData.open = !obj.userData.open;
+  }
+});
+
+document.getElementById('straw').onclick = ()=>createHouse("straw");
+document.getElementById('wood').onclick = ()=>createHouse("wood");
+document.getElementById('brick').onclick = ()=>createHouse("brick");
+document.getElementById('wolf').onclick = ()=>blowWind();
+document.getElementById('inspect').onclick = ()=>toggleInsideView();
+
+window.addEventListener('resize',()=>{
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+function animate(){
+  requestAnimationFrame(animate);
+  world.step(1/60);
+  // 小猪移动
+  const spd = 3.5;
+  const dir = new THREE.Vector3();
+  if(keys['w']) dir.z -= 1;
+  if(keys['s']) dir.z += 1;
+  if(keys['a']) dir.x -= 1;
+  if(keys['d']) dir.x += 1;
+  dir.normalize();
+  pigBody.velocity.x = dir.x * spd;
+  pigBody.velocity.z = dir.z * spd;
+  pigMesh.position.copy(pigBody.position);
+  wolfMesh.position.copy(wolfBody.position);
+  for(let w of walls) w.mesh.position.copy(w.body.position);
+  for(let w of walls) w.mesh.quaternion.copy(w.body.quaternion);
+  updateDoor();
+  updateWindows();
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
